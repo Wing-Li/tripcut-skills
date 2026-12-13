@@ -1,0 +1,6 @@
+# 建议使用 Windows 和 Python 3.12。模型权重和系统字体需另行准备。
+numpy>=2.0,<3
+opencv-python-headless>=4.10,<6
+ffmpeg-binaries==1.1.0
+Pillow>=10.3
+faster-whisper>=1.2,<2

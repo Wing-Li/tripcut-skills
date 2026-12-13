@@ -1,0 +1,4 @@
+interface:
+  display_name: "旅行视频精剪"
+  short_description: "保留旅途互动与现场原声，为主角对白配中文字幕，按场景添加转场和动态题字"
+  default_prompt: "请用 $travel-fine-cut 把指定目录的旅行视频剪成纪念片，保留完整互动、旅程与风景，为主角对白加字幕，在重要换场处加转场和题字。"
