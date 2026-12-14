@@ -1,15 +1,16 @@
 # 旅剪 TripCut
 
-**两套为 Codex 设计的旅行视频剪辑 Skill。** 把几十分钟的随手拍整理成一条条精选素材，或把多段旅程剪成一部保留现场声、人物互动和沿途风景的纪念片。
+**三套为 Codex 设计的旅行视频剪辑 Skill。** 粗剪帮你整理素材，精剪把旅途讲完整，高光短片挑出最值得分享的瞬间。
 
-支持直接从原片精剪，也可以先逐条粗剪，再选用粗剪结果合片。模型负责理解场景和决定切点，Python 与 FFmpeg 在本机处理媒体文件。
+可以直接从原片制作纪念片或高光短片，也可以先逐条粗剪，再选用粗剪结果合片。模型负责理解场景和决定切点，Python 与 FFmpeg 在本机处理媒体文件。
 
 [开始使用](#直接在-codex-中使用) · [安装与检查](#安装与检查) · [实测记录](调研与实测.md) · [MIT 许可证](LICENSE)
 
-| 想得到什么 | 使用哪个 Skill | 交付结果 |
-|---|---|---|
-| 每条视频各自去掉误录和重复路程 | [`$travel-rough-cut`](travel-rough-cut/SKILL.md) | 每条素材单独输出，保留原画面和原音轨的编码 |
-| 把多个时刻串成一次完整的旅行 | [`$travel-fine-cut`](travel-fine-cut/SKILL.md) | 一部带现场声、主角中文字幕、转场和章节的纪念片 |
+| 想得到什么 | 使用哪个 Skill | 建议时长 | 适合场景 |
+|---|---|---|---|
+| 逐条粗剪 | [`$travel-rough-cut`](travel-rough-cut/SKILL.md) | 随素材而定 | 去掉误录和重复路程，按原编码分别保存 |
+| 精剪纪念片 | [`$travel-fine-cut`](travel-fine-cut/SKILL.md) | 10～15 分钟 | 和家人一起回看旅途经历、完整对话与沿途风景 |
+| 高光短片 | [`$travel-highlight-cut`](travel-highlight-cut/SKILL.md) | 1～3 分钟，默认约 90 秒 | 把最有趣的互动和最难忘的风景分享给朋友 |
 
 **原片始终只读。** 成片写在指定素材目录下，修改时另存新版本。只有明确确认定稿后，才会清理对应任务的过程文件和未选版本。
 
@@ -27,6 +28,18 @@
 
 精剪默认读取指定目录当前层的视频。**要用粗剪版合片，直接指定 `粗剪结果` 目录。** 要用原片，指定原片目录即可。素材分散在多个子目录时，说明「包含子目录」。递归扫描会跳过结果目录和以点开头的目录，避免重复选入成片。
 
+### 制作高光短片
+
+> 使用 `$travel-highlight-cut` 把 `D:\旅行\山里两日\粗剪结果` 剪成约 90 秒的高光短片。开头用最有趣的互动，保留登顶时的反应和山间风景，主角对白配中文字幕。用现场声收尾。
+
+也可以直接指定一部已经剪好的纪念片。若有严格时长要求，请写明「不超过 60 秒」。高光版会单独选镜、安排节奏，并在规划和导出时检查时长上限。
+
+> 使用 `$travel-highlight-cut` 从 `D:\旅行\山里两日\精剪结果\旅行纪念片.mp4` 做一版不超过 60 秒的分享短片，保留原有画幅和画面里的字幕，长版保持不变。
+
+开头 3～5 秒先给一个动作、表情或有冲击力的景色。中段让人物反应和风景互相呼应，结尾留给笑声、环境声或一个回望。提供已获授权的本地音乐时，可以按乐句和节拍安排转场，关键对白处降低音乐音量。
+
+高光版会根据人物动作和视线选择直切、柔焦、渐进叠化或定向柔边转场。环境声可以提前进入或延续到下一镜，避免突然断声。已有短片也可以单独调整衔接，保留原来的片长、章节和对白字幕。详见[转场与原声](travel-highlight-cut/references/workflow.md#转场与原声)。
+
 ### 审片、补剪与定稿
 
 反馈修改时，带上**正在看的版本、成片时间码和一句原话或动作描述**。有多处修改时，可以一起列出原版时间码。
@@ -39,7 +52,7 @@
 
 ## 成片放在哪里
 
-以上面的指令为例，精剪使用了粗剪产物，因此 `精剪结果` 位于 `粗剪结果` 内。如果直接精剪原片，两个结果目录会并列。
+如果纪念片和高光短片都用同一个粗剪目录作为输入，两者的结果目录会并列。也可以直接指定原片目录，或从单个纪念片另剪短版。指定单个文件时，`高光结果` 建在该文件旁边。
 
 ```text
 D:\旅行\山里两日\
@@ -49,12 +62,15 @@ D:\旅行\山里两日\
     ├── 出发_粗剪_v1.mp4
     ├── 登山_粗剪_v1.mp4
     ├── .过程-…\                    每条粗剪素材各有一个任务
-    └── 精剪结果\
-        ├── 粗剪结果_精剪_v3_….mp4
-        └── .过程-…\                包含试片、时间线、字幕和核验记录
+    ├── 精剪结果\
+    │   ├── 粗剪结果_精剪_v3_….mp4
+    │   └── .过程-…\                纪念片试片、时间线与字幕
+    └── 高光结果\
+        ├── 粗剪结果_高光_v1_….mp4
+        └── .过程-…\                高光短片自己的任务文件
 ```
 
-定稿时先用 `finish` 预览清单，核对保留版本后才执行清理。清理只涉及该任务登记的文件。精剪定稿不会删除作为输入的粗剪视频。请勿把个人文件放进 `.过程-…` 目录，也不要手动改动登记文件。清理后若再改剪，需要从保留的素材和成片重新定位。
+纪念片和高光短片分别确认、分别清理。定稿时先用 `finish` 预览清单，核对保留版本后才执行清理。清理只涉及该任务登记的文件。请勿把个人文件放进 `.过程-…` 目录，也不要手动改动登记文件。清理后若再改剪，需要从保留的素材和成片重新定位。
 
 ## 剪辑时如何取舍
 
@@ -80,11 +96,11 @@ $py = (Resolve-Path -LiteralPath '.\.venv\Scripts\python.exe').Path
 if ($LASTEXITCODE -ne 0) { throw '依赖安装失败' }
 ```
 
-将两个 Skill 复制到当前用户的 Codex Skill 目录。以下命令仅用于首次安装，若已有同名目录会先停止，避免覆盖本地修改。
+从项目根目录安装三套 Skill。若已装过粗剪和精剪，只想新增高光版，可将 `$names` 改为 `@('travel-highlight-cut')`。命令会先检查同名目录，避免覆盖本地修改。
 
 ```powershell
 $skills = Join-Path $HOME '.codex\skills'
-$names = @('travel-rough-cut', 'travel-fine-cut')
+$names = @('travel-rough-cut', 'travel-fine-cut', 'travel-highlight-cut')
 foreach ($name in $names) {
     if (Test-Path -LiteralPath (Join-Path $skills $name)) {
         throw "已安装 $name，请先比较本地版本"
@@ -93,10 +109,15 @@ foreach ($name in $names) {
 New-Item -ItemType Directory -Path $skills -Force | Out-Null
 foreach ($name in $names) {
     Copy-Item -LiteralPath (Join-Path $PWD $name) -Destination $skills -Recurse
+    if ($name -eq 'travel-highlight-cut') {
+        $engine = Join-Path $skills 'travel-highlight-cut\scripts\engine'
+        New-Item -ItemType Directory -Path $engine | Out-Null
+        Copy-Item -Path '.\travel-fine-cut\scripts\*.py' -Destination $engine
+    }
 }
 ```
 
-从项目根目录启动 Codex 会话，或在请求中说明项目所在目录。安装副本和项目源码相互独立，更新源码后需同步需要更新的 Skill。
+从项目根目录启动 Codex 会话，或在请求中说明项目所在目录。高光版有独立的选镜规则、入口和任务记录。仓库里它与精剪版共用媒体处理脚本，安装时将这些脚本一并复制到高光版的 `scripts/engine`，可以单独使用。更新时同步相应 Skill 和共享脚本。
 
 - **语音识别**　需要离线转写时，将 [faster-whisper-base 多语种模型](https://huggingface.co/Systran/faster-whisper-base) 放在 `models/faster-whisper-base/`，包含 `model.bin`、`config.json`、`tokenizer.json` 和词表。权重不随项目提供，脚本不会自动下载。缺少模型仍可进行画面分析。
 - **媒体与字体**　脚本优先查找虚拟环境中的 FFmpeg 和 FFprobe，再查系统 `PATH`。对白压入画面需要 libass 和中文字体。动态题字使用 Pillow、宋体、微软雅黑和 Bahnschrift。可选用 NVIDIA 加速，CPU 也能导出。
@@ -108,6 +129,7 @@ foreach ($name in $names) {
 $py = (Resolve-Path -LiteralPath '.\.venv\Scripts\python.exe').Path
 & $py -B -X utf8 .\travel-rough-cut\scripts\travel.py --help
 & $py -B -X utf8 .\travel-fine-cut\scripts\fine.py render --help
+& $py -B -X utf8 .\travel-highlight-cut\scripts\highlight.py plan --help
 & $py -B -X utf8 -c "import sys, cv2, numpy, faster_whisper; sys.path.insert(0, 'travel-fine-cut/scripts'); import cards; from media import binary; print(binary('ffmpeg'), binary('ffprobe'))"
 ```
 
@@ -123,6 +145,7 @@ $py = (Resolve-Path -LiteralPath '.\.venv\Scripts\python.exe').Path
 |---|---|
 | [粗剪操作手册](travel-rough-cut/references/workflow.md) | 抽帧复查、决策文件、关键帧对齐、导出核验与 Windows 播放权限排查 |
 | [精剪操作手册](travel-fine-cut/references/workflow.md) | 编排示例、声音来源、字幕时码、转场参数、预览与正式导出 |
+| [高光操作手册](travel-highlight-cut/references/workflow.md) | 单文件或多素材输入、独立选镜、时长上限、节奏复查与单独定稿 |
 | [调研与实测](调研与实测.md) | 早期技术选型、真实素材测试和兼容性记录。不含私人试片 |
 
 ## 许可证

@@ -1,0 +1,4 @@
+interface:
+  display_name: "旅行高光短片"
+  short_description: "把旅行互动和风景剪成一至三分钟的分享短片，柔和衔接画面和原声"
+  default_prompt: "请用 $travel-highlight-cut 把指定目录的旅行视频剪成约 90 秒的高光短片，注重两人互动和自然风景，转场柔和，保留现场声并为主角对白配中文字幕。"

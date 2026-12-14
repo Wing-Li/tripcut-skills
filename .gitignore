@@ -17,9 +17,11 @@ dist/
 原片/
 粗剪结果/
 精剪结果/
+高光结果/
 .过程-*/
 .travel-job.json
 .fine-job.json
+.highlight-job.json
 decisions*.json
 source.json
 speech.json

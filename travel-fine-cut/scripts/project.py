@@ -1,4 +1,4 @@
-"""精剪任务、输入指纹、版本和确认后的清理。"""
+"""精剪和高光任务各自登记输入、交付版本和清理范围。"""
 import math
 import re
 import stat
@@ -8,8 +8,9 @@ from pathlib import Path
 
 from media import audio, fingerprint, probe, read, video, write
 
-RESULTS = "精剪结果"
-MARK = ".fine-job.json"
+FINE = "精剪"
+HIGHLIGHT = "高光"
+MARKERS = {"精剪结果": ".fine-job.json", "高光结果": ".highlight-job.json"}
 FORMATS = {".mp4", ".m4v", ".mov", ".mkv", ".mts", ".m2ts", ".avi", ".webm", ".mpg", ".mpeg", ".mxf"}
 VERSION = r"v[1-9]\d{0,5}"
 ALLOWED = re.compile(
@@ -33,11 +34,12 @@ def plain(p):
 
 
 def inventory(job):
+    marker = job / MARKERS[job.parent.name]
     todo, items = [job], {}
     while todo:
         for p in todo.pop().iterdir():
             s = plain(p)
-            if p == job / MARK:
+            if p == marker:
                 continue
             k = p.relative_to(job).as_posix()
             if stat.S_ISDIR(s.st_mode):
@@ -52,7 +54,7 @@ def inventory(job):
 
 def inputs(root, recursive):
     for p in sorted(root.iterdir()):
-        if p.name.startswith(".") or p.name in (RESULTS, "粗剪结果"):
+        if p.name.startswith(".") or p.name in MARKERS or p.name == "粗剪结果":
             continue
         if p.is_dir():
             if recursive:
@@ -64,12 +66,23 @@ def inputs(root, recursive):
             yield p
 
 
-def start(root, recursive):
+def start(root, recursive, kind=FINE):
+    result = kind + "结果"
+    plain(root)
     root = root.resolve(strict=True)
-    if root.name == RESULTS or root.name.startswith(".过程-"):
+    if any(part.startswith(".过程-") or part == "高光结果" for part in root.parts):
+        raise ValueError("请选择任务目录和高光结果之外的素材")
+    if kind == HIGHLIGHT and root.is_file():
+        if recursive or root.suffix.lower() not in FORMATS:
+            raise ValueError("指定单个视频时请使用支持的视频格式并省略 --recursive")
+        selected = [root]
+        root = root.parent
+    elif root.is_dir() and root.name not in MARKERS:
+        selected = inputs(root, recursive)
+    else:
         raise ValueError("请指定素材目录")
     sources = {}
-    for i, p in enumerate(inputs(root, recursive), 1):
+    for i, p in enumerate(selected, 1):
         info = probe(p)
         v = video(info)
         d = float(v.get("duration", info["format"].get("duration", 0)))
@@ -80,23 +93,24 @@ def start(root, recursive):
                             fingerprint=fingerprint(p))
     if not sources:
         raise ValueError("未找到视频，请核对目录和递归范围")
-    parent = root / RESULTS
+    parent = root / result
     parent.mkdir(exist_ok=True)
     plain(parent)
     job = parent / (".过程-" + token())
     job.mkdir()
     write(job / "素材.json", sources)
-    write(job / MARK, dict(job=str(job), files=inventory(job), delivered={},
-                           catalog=fingerprint(job / "素材.json")["sha256"]))
+    write(job / MARKERS[result], dict(job=str(job), files=inventory(job), delivered={},
+                                      catalog=fingerprint(job / "素材.json")["sha256"]))
     print(job)
 
 
-def load(job):
-    if not re.fullmatch(r"\.过程-[0-9a-f]{12}", job.name) or job.parent.name != RESULTS:
-        raise ValueError("需指定 start 创建的精剪任务")
-    for p in [job.parent, job, job / MARK]:
+def load(job, kind=FINE):
+    if not re.fullmatch(r"\.过程-[0-9a-f]{12}", job.name) or job.parent.name != kind + "结果":
+        raise ValueError(f"需指定 start 创建的{kind}任务")
+    marker = job / MARKERS[job.parent.name]
+    for p in [job.parent, job, marker]:
         plain(p)
-    data = read(job / MARK)
+    data = read(marker)
     if (job.resolve(strict=True) != job or data["job"] != str(job)
             or inventory(job) != data["files"]
             or fingerprint(job / "素材.json")["sha256"] != data["catalog"]):
@@ -128,7 +142,7 @@ def track(job, data):
         data["files"] = now
         tmp = job / (".登记-" + token())
         write(tmp, data)
-        tmp.replace(job / MARK)
+        tmp.replace(job / MARKERS[job.parent.name])
 
 
 def create(folder, made):
@@ -145,10 +159,13 @@ def version(job, name):
 
 def target(job, name):
     version(job, name)
-    return job.parent / f"{job.parent.parent.name}_精剪_{name}_{job.name[-12:]}.mp4"
+    kind = job.parent.name.removesuffix("结果")
+    return job.parent / f"{job.parent.parent.name}_{kind}_{name}_{job.name[-12:]}.mp4"
 
 
-def finish(job, data, keep, confirmed):
+def finish(job, data, keep, confirmed, kind=FINE):
+    if job.parent.name != kind + "结果":
+        raise ValueError("任务类型不符，停止清理")
     delivered = data["delivered"]
     if not keep or not set(keep) <= delivered.keys():
         raise ValueError("没有找到要保留的已验证成片")
@@ -166,7 +183,7 @@ def finish(job, data, keep, confirmed):
     if not confirmed:
         print("仅预览，未删除任何文件")
         return
-    if load(job)[0] != data:
+    if load(job, kind)[0] != data:
         raise ValueError("任务内容有变，停止清理")
     for p in remove:
         p.unlink()
@@ -175,5 +192,5 @@ def finish(job, data, keep, confirmed):
             (job / k).rmdir()
         else:
             (job / k).unlink()
-    (job / MARK).unlink()
+    (job / MARKERS[job.parent.name]).unlink()
     job.rmdir()

@@ -37,13 +37,63 @@ def pixels(meta, fps, size, hlg):
     return filters
 
 
-def encode(meta, c, path, fps, size, hlg, preview, gpu, burn=False, previous=None):
+def soften(graph, inputs, c, sources, fps, size, hlg):
+    """只在镜头两端做逐帧混合。两边沿用同一条曲线，字幕与题字在其后合成。"""
+    sides = [k for k in ("enter", "exit") if k in c]
+    if not sides:
+        return 0
+    a = c.get("enter", {}).get("length", 0)
+    b = c["frames"] - c.get("exit", {}).get("length", 0)
+    labels = "".join(f"[{k}]" for k in sides)
+    graph.append(f"[b0]split={len(sides)+1}[main]{labels}")
+    graph.append(f"[main]trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS[body]")
+    for k, side in enumerate(sides, 1):
+        e = c[side]
+        incoming = side == "enter"
+        source = sources[e["id"]]
+        count = e["length"]
+        skip = e.get("skip", 0)
+        take = e["extra"] or skip or 1
+        inputs.extend(["-ss", str(e["start"]), "-t", str(float(take/fps)), "-i", source["path"]])
+        other = pixels(source, fps, size, hlg)
+        other += [f"trim=start_frame={max(0, skip-1)}:end_frame={take}", "setpts=PTS-STARTPTS"]
+        # 缺少安全余量时保持交界帧，绝不越过核对过的范围去寻找新的画面。
+        pad = count - (e["extra"] or 1)
+        if pad:
+            edge = "stop" if incoming else "start"
+            other.append(f"tpad={edge}_mode=clone:{edge}={pad}")
+        # fps 已将时基设为每帧一个刻度，填充后重排时间戳，避免中间跳过一帧。
+        other.append("setpts=N")
+        graph.append(f"[{k}:V:0]" + ",".join(other) + f"[other{k}]")
+        start = 0 if incoming else b
+        graph.append(f"[{side}]trim=start_frame={start}:end_frame={start+count},setpts=PTS-STARTPTS[base{k}]")
+        order = f"[other{k}][base{k}]" if incoming else f"[base{k}][other{k}]"
+        u = f"((T*({fps})+{e['offset']}+0.5)/{e['frames']})"
+        pos = u
+        if e["type"] == "wipe":
+            coord = {"right": "X/W", "left": "1-X/W", "down": "Y/H", "up": "1-Y/H"}[e["direction"]]
+            pos = f"clip((1.87*{u}-({coord}))/0.87,0,1)"
+        # 多线程切片之间不能用 st/ld 共享位置，每个像素独立计算余弦缓动。
+        blend = f"blend=all_expr='A+(B-A)*(1-cos(PI*{pos}))/2'"
+        if e["type"] == "focus":
+            sigma = min(size)/90
+            graph += [order + blend + f",split[sharp{k}][blur{k}]",
+                      f"[blur{k}]gblur=sigma={sigma}:steps=2[defocused{k}]",
+                      f"[sharp{k}][defocused{k}]blend=all_expr='A+(B-A)*sin(PI*{u})^2'[fx{k}]"]
+        else:
+            graph.append(order + blend + f"[fx{k}]")
+    parts = ("[fx1]" if a else "") + "[body]" + (f"[fx{k}]" if b < c["frames"] else "")
+    graph.append(f"{parts}concat=n={k+1}:v=1:a=0,settb=expr=1/({fps}),setpts=N[b{k}]")
+    return k
+
+
+def encode(meta, c, path, fps, size, hlg, preview, gpu, burn=False, previous=None, sources=None):
     inputs = ["-ss", str(c["in"]), "-t", str(c["out"]-c["in"]), "-i", meta["path"]]
     filters = pixels(meta, fps, size, hlg)
     if c.get("fade_in"):
         filters.append(f"fade=t=in:s=0:n={c['fade_in']-1}")
     graph = ["[0:V:0]" + ",".join(filters) + "[b0]"]
-    k = 0
+    k = soften(graph, inputs, c, sources, fps, size, hlg)
     pix = "yuva420p10le" if hlg else "yuva420p"
     fmt = "yuv420p10" if hlg else "yuv420"
 
@@ -117,19 +167,41 @@ def sound(meta, c, pcm, fps):
         return
     fade = min(round(c.get("fade_ms", 8)*48), round(ns*.15))
     hp = f"highpass=f={c['highpass_hz']}," if "highpass_hz" in c else ""
+    pre, post = c.get("audio_head", 0), c.get("audio_tail", 0)
+    total = ns + pre + post
     af = (f"aresample=48000:async=1:first_pts=0,{hp}apad,"
-          f"atrim=end_sample={ns},volume={c['gain_db']}dB,afade=t=in:ns={fade},"
-          f"afade=t=out:ss={ns-fade}:ns={fade}")
-    start = c.get("audio_from", c)["in"]
-    duration = float(c["frames"]/fps) if "audio_from" in c else c["out"]-c["in"]
+          f"atrim=end_sample={total},volume={c['gain_db']}dB")
+    if "mix" not in c:
+        af += f",afade=t=in:ns={fade}"
+    if "audio_tail" not in c:
+        af += f",afade=t=out:ss={total-fade}:ns={fade}"
+    start = max(0, c.get("audio_from", c)["in"] - pre/48000)
+    duration = total/48000 if "audio_from" in c or pre or post else c["out"]-c["in"]
     pcm.flush()
     before = pcm.tell()
-    subprocess.run([binary("ffmpeg"), "-nostdin", "-v", "error", "-ss", str(start),
-                    "-t", str(duration), "-i", meta["path"], "-map", f"0:a:{c['track']}",
-                    "-af", af, "-ac", "2", "-ar", "48000", "-f", "f32le", "-"],
-                   check=True, stdout=pcm)
-    pcm.seek(0, 2)
-    if pcm.tell() - before != ns * 8:
+    cmd = [binary("ffmpeg"), "-nostdin", "-v", "error", "-ss", str(start),
+           "-t", str(duration), "-i", meta["path"], "-map", f"0:a:{c['track']}",
+           "-af", af, "-ac", "2", "-ar", "48000", "-f", "f32le", "-"]
+    overlap = c.get("mix", {}).get("samples", 0)
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as pipe:
+        if overlap:
+            # 只缓冲交接区。连续原声用互补增益，异源环境声用等功率曲线。
+            pcm.seek(before-overlap*8)
+            old = np.frombuffer(pcm.read(overlap*8), "<f4").reshape(overlap, 2)
+            new = np.frombuffer(pipe.stdout.read(overlap*8), "<f4").reshape(overlap, 2)
+            x = np.linspace(0, 1, overlap, dtype=np.float32)[:, None]
+            u = x*x*(3-2*x)
+            if c["mix"]["continuous"]:
+                mixed = old*(1-u) + new*u
+            else:
+                mixed = old*np.cos(u*np.pi/2) + new*np.sin(u*np.pi/2)
+            mixed *= 10**(c["mix"]["duck_db"]*np.sin(x*np.pi)**2/20)
+            pcm.seek(before-overlap*8)
+            pcm.write(mixed.astype("<f4").tobytes())
+        shutil.copyfileobj(pipe.stdout, pcm)
+        if pipe.wait():
+            raise RuntimeError("提取现场原声失败")
+    if pcm.tell() - before != (total-overlap)*8:
         raise RuntimeError("音频采样数不符，请核实所选音轨是否覆盖该片段")
 
 
@@ -189,6 +261,8 @@ def mux(folder, t, hlg):
 def verify(p, t, size, hlg):
     info = probe(p)
     v, a = video(info), audio(info)
+    if "max_seconds" in t and float(info["format"]["duration"]) > t["max_seconds"]:
+        raise RuntimeError("封装后时长超过指定上限，请缩短至少一帧并重新规划")
     chapters = json.loads(run([binary("ffprobe"), "-v", "error", "-show_chapters", "-of", "json", p]).stdout)["chapters"]
     sub = [s for s in info["streams"] if s["codec_type"] == "subtitle"]
     expect = ("hevc", "yuv420p10le", "arib-std-b67", "bt2020", "bt2020nc") if hlg else (
@@ -215,6 +289,11 @@ def joins(p, t):
         indices.update([c["at"] - 1, c["at"]])
     for c in t["clips"]:
         at = c["at"]
+        for side in ("enter", "exit"):
+            if side in c:
+                length = c[side]["length"]
+                first = at if side == "enter" else at+c["frames"]-length
+                indices.update((first, first+length//2, first+length-1))
         n = c.get("dissolve") or c.get("fade_in")
         if n:
             indices.update([at+n//2, at+n])
@@ -255,16 +334,18 @@ def render(job, name, sources, data, made, preview, gpu, burn=False):
     hlg = not preview and t["color"] == "hlg"
     folder = pj.create(ver / (("预览-" if preview else "成片-") + pj.token()), made)
     files = ["ffconcat version 1.0"]
-    with (folder / "原声.pcm").open("xb") as pcm:
+    with (folder / "原声.pcm").open("x+b") as pcm:
         for i, c in enumerate(t["clips"], 1):
             path = folder / f"镜头{i:05d}.mp4"
             meta = sources[c["id"]]
             prev = t["clips"][i-2] if i > 1 else None
             previous = (prev, sources[prev["id"]]) if prev else None
-            encode(meta, c, path, fps, size, hlg, preview, gpu, bool(burned), previous)
+            encode(meta, c, path, fps, size, hlg, preview, gpu, bool(burned), previous, sources)
             sound(sources[c.get("audio_from", c)["id"]], c, pcm, fps)
             files += [f"file '{path.name}'", f"duration {float(c['frames']/fps):.9f}"]
             print("镜头", i, "/", len(t["clips"]), c["id"], flush=True)
+        if pcm.tell() != round(t["frames"]*48000/fps)*8:
+            raise RuntimeError("合成后原声采样数与时间线不一致")
     write(folder / "片段.txt", "\n".join(files) + "\n")
     mux(folder, t, hlg)
     tmp = folder / "输出.mp4"
@@ -272,6 +353,8 @@ def render(job, name, sources, data, made, preview, gpu, burn=False):
     report["burned_dialogue"] = burned
     report["cards"] = sum("card" in c for c in t["clips"])
     report["transitions"] = sum("transition" in c for c in t["clips"])
+    report["joins"] = [{k: c[k] for k in ("at", "transition", "audio_join") if k in c}
+                       for c in t["clips"][1:] if "transition" in c or "audio_join" in c]
     joins(tmp, t)
     check_inputs(t, sources)
     write(folder / "核验.json", report)

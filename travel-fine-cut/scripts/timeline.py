@@ -7,6 +7,9 @@ from pathlib import Path
 import project as pj
 from media import audio, fingerprint, probe, read, stamp, write
 
+EFFECTS = {"dip": "淡黑", "dissolve": "叠化", "soft": "缓入缓出叠化",
+           "focus": "柔焦叠化", "wipe": "柔边划过"}
+
 
 def words(v):
     if not isinstance(v, str) or not v.strip() or any(ord(c) < 32 for c in v):
@@ -42,18 +45,78 @@ def color(v):
     return "sdr"
 
 
+def soft_join(prev, c, tr, n, sources, fps, notes):
+    """左右两段都在原时间轴上。只读取明确复看过的镜外余量。"""
+    fields(tr, "type duration before pre post" + (" direction" if tr["type"] == "wipe" else ""))
+    direction = tr.get("direction", "right")
+    if direction not in ("left", "right", "up", "down"):
+        raise ValueError("柔边划过方向应为 left、right、up 或 down")
+    if n < 4:
+        raise ValueError("柔和转场至少需要四帧")
+    left = round(num(tr.get("before", tr["duration"]/2), 0, tr["duration"]) * fps)
+    right = n - left
+    pre, post = (round(num(tr.get(k, 0), 0, tr["duration"]) * fps) for k in ("pre", "post"))
+    if pre > left or post > right:
+        raise ValueError("经核实的前伸和后延帧数不能超过各自的转场区间")
+    begin = c["in"] - float(pre/fps)
+    end = prev["in"] + float(prev["frames"]/fps)
+    if begin < -1e-6 or (post and end + float(post/fps) > sources[prev["id"]]["duration"] + 1e-6):
+        raise ValueError("柔和转场超出素材边界，请减少 pre 或 post")
+    effect = dict(type=tr["type"], frames=n, direction=direction)
+    if left:
+        prev["exit"] = dict(**effect, length=left, offset=0, id=c["id"],
+                            start=max(0, begin), extra=pre)
+    if right:
+        skip = 0 if post else min(prev["frames"], math.ceil(fps/2))
+        c["enter"] = dict(**effect, length=right, offset=left, id=prev["id"],
+                          start=end-float(skip/fps), extra=post, skip=skip)
+    if pre:
+        notes.append(f"复看入镜前 {c['id']} {begin:.3f} 至 {c['in']:.3f} 秒，排除旧字幕和跳切")
+    if post:
+        notes.append(f"复看出镜后 {prev['id']} {end:.3f} 至 {end+float(post/fps):.3f} 秒，排除路人和跳切")
+
+
+def audio_join(prev, c, sources, fps, notes):
+    join = c["audio_join"]
+    fields(join, "before_ms after_ms duck_db")
+    before, after = (round(num(join.get(k, 0), 0, 1000)*48) for k in ("before_ms", "after_ms"))
+    span = before + after
+    if span < 2:
+        raise ValueError("原声交接需设置 before_ms 或 after_ms")
+    a, b = (clip.get("audio_from", clip) for clip in (prev, c))
+    stop = a["in"] + float(prev["frames"]/fps)
+    start = b["in"] - before/48000
+    if (not sources[a["id"]]["audio"] or not sources[b["id"]]["audio"] or start < -1e-6
+            or stop + after/48000 > sources[a["id"]]["duration"] + 1e-6):
+        raise ValueError("原声交接缺少音轨或超出声音来源，请缩短或取消交接")
+    continuous = (a["id"] == b["id"] and prev["track"] == c["track"]
+                  and abs(stop-b["in"]) < 0.5/48000)
+    prev["audio_tail"] = after
+    c["audio_head"] = before
+    c["mix"] = dict(samples=span, continuous=continuous, duck_db=num(join.get("duck_db", 0), -12, 0))
+    notes.append(f"复听 {a['id']} {stop-before/48000:.3f} 至 {stop+after/48000:.3f} 秒"
+                 f"和 {b['id']} {start:.3f} 至 {b['in']+after/48000:.3f} 秒，检查对白、重音和底噪")
+
+
 def picture(cuts, sources, fps, head, tail, notes):
     """转场占用两侧已有的帧，绝不挪动后续音画或章节。"""
     cuts[0]["fade_in"] = round(num(head, 0, 5) * fps)
     cuts[-1]["fade_out"] = round(num(tail, 0, 5) * fps)
     for i, c in enumerate(cuts):
+        if "audio_join" in c:
+            if not i:
+                raise ValueError("首镜头没有上一段原声")
+            audio_join(cuts[i-1], c, sources, fps, notes)
         if "transition" in c:
             tr = c["transition"]
-            fields(tr, "type duration")
-            if not i or tr["type"] not in ("dip", "dissolve"):
-                raise ValueError("从第二镜头开始可选 dip 或 dissolve")
+            if not i or tr["type"] not in EFFECTS:
+                raise ValueError("从第二镜头开始可选 " + "、".join(EFFECTS))
             prev = cuts[i-1]
             n = round(num(tr["duration"], 0, 3) * fps)
+            if tr["type"] not in ("dip", "dissolve"):
+                soft_join(prev, c, tr, n, sources, fps, notes)
+                continue
+            fields(tr, "type duration")
             if tr["type"] == "dip":
                 if n < 4:
                     raise ValueError("淡黑至少需要四帧")
@@ -65,10 +128,16 @@ def picture(cuts, sources, fps, head, tail, notes):
                 c["dissolve"] = n
                 notes.append(f"复看叠化用的 {prev['id']} {start:.3f} 至 {start+float(n/fps):.3f} 秒，排除跳切和重复")
     for i, c in enumerate(cuts, 1):
-        left = c.get("fade_in", 0) + c.get("dissolve", 0)
-        right = c.get("fade_out", 0)
-        if left + right >= c["frames"] or 1 in (left, right):
+        left = c.get("fade_in", 0) + c.get("dissolve", 0) + c.get("enter", {}).get("length", 0)
+        right = c.get("fade_out", 0) + c.get("exit", {}).get("length", 0)
+        if left + right >= c["frames"] or 1 in (c.get("fade_in"), c.get("fade_out")):
             raise ValueError(f"镜头 {i} 淡变太短或转场占满镜头")
+        samples = round((c["at"]+c["frames"])*48000/fps) - round(c["at"]*48000/fps)
+        fade = min(round(c.get("fade_ms", 8)*48), round(samples*.15))
+        head = c["mix"]["samples"]-c["audio_head"] if "mix" in c else fade
+        end = cuts[i]["audio_head"] if "audio_tail" in c else fade
+        if head + end >= samples:
+            raise ValueError(f"镜头 {i} 两端原声交接重叠，请缩短")
         if "card" in c:
             card = c["card"]
             fields(card, "title subtitle start end style")
@@ -118,7 +187,7 @@ def compile_edit(job, sources, doc):
             spans[k] = read(f)["voice"]
     frames, timed = 0, []
     for i, c in enumerate(doc["clips"], 1):
-        fields(c, "id in out chapter why gain_db track reprise transition card dialogue audio_from highpass_hz fade_ms")
+        fields(c, "id in out chapter why gain_db track reprise transition card dialogue audio_from highpass_hz fade_ms audio_join")
         k = c["id"]
         meta = sources[k]
         a, b = (num(c[t], 0, meta["duration"]) for t in ("in", "out"))
@@ -186,8 +255,10 @@ def compile_edit(job, sources, doc):
                 duration=duration, notes=notes, omitted=doc.get("omitted", {}))
 
 
-def plan(job, name, sources, doc, made):
+def plan(job, name, sources, doc, made, check=None):
     t = compile_edit(job, sources, doc)
+    if check:
+        check(t)
     out = pj.create(pj.version(job, name), made)
     write(out / "决定.json", doc)
     write(out / "时间线.json", t)
@@ -202,7 +273,9 @@ def plan(job, name, sources, doc, made):
         detail = []
         if "transition" in c:
             tr = c["transition"]
-            detail.append(("淡黑" if tr["type"] == "dip" else "叠化") + f" {tr['duration']} 秒")
+            detail.append(EFFECTS[tr["type"]] + f" {tr['duration']} 秒" + (" " + tr.get("direction", "right") if tr["type"] == "wipe" else ""))
+        if "mix" in c:
+            detail.append(f"原声交接 {c['mix']['samples']/48:g} 毫秒，中点 {c['mix']['duck_db']:g} dB")
         if "card" in c:
             detail.append("题字「" + c["card"]["title"] + "」")
         if "audio_from" in c:

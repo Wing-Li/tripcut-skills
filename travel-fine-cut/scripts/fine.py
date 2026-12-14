@@ -54,11 +54,11 @@ def speech(folder, selected, model, language):
         print(key, len(lines), "段", d / "语音.json")
 
 
-def main():
-    p = argparse.ArgumentParser(description="本地旅行视频编排和精剪")
+def main(kind=pj.FINE, review=None):
+    p = argparse.ArgumentParser(description=f"本地旅行视频编排和{kind}剪辑")
     sub = p.add_subparsers(dest="op", required=True)
     start = sub.add_parser("start", help="读取素材并新建任务")
-    start.add_argument("root", type=Path)
+    start.add_argument("root", type=Path, help="素材目录或单个视频" if kind == pj.HIGHLIGHT else "素材目录")
     start.add_argument("--recursive", action="store_true")
     for op, desc in [("look", "生成带时间码的连续图页"), ("speech", "离线语音识别"),
                      ("plan", "校验编排并生成剪辑表"), ("render", "渲染并核验预览或成片"),
@@ -77,6 +77,8 @@ def main():
             q.add_argument("version")
         if op == "plan":
             q.add_argument("--edit", type=Path, help="UTF-8 JSON 文件，默认从标准输入读取")
+            if review:
+                q.add_argument("--max-seconds", type=float, help="按输出帧数检查时长上限，超限时停止规划")
         if op == "render":
             q.add_argument("--preview", action="store_true")
             q.add_argument("--nvenc", action="store_true")
@@ -89,11 +91,11 @@ def main():
             q.add_argument("--confirmed", action="store_true")
     args = p.parse_args()
     if args.op == "start":
-        return pj.start(args.root, args.recursive)
+        return pj.start(args.root, args.recursive, kind)
     job = args.job.absolute()
-    data, sources = pj.load(job)
+    data, sources = pj.load(job, kind)
     if args.op == "finish":
-        return pj.finish(job, data, args.keep, args.confirmed)
+        return pj.finish(job, data, args.keep, args.confirmed, kind)
     with pj.track(job, data) as made:
         if args.op in ("look", "speech"):
             sel = {k: sources[k] for k in (args.ids or sources)}
@@ -104,14 +106,19 @@ def main():
         elif args.op == "plan":
             from timeline import plan
             doc = read(args.edit) if args.edit else json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
-            plan(job, args.version, sources, doc, made)
+            check = (lambda t: review(t, args.max_seconds)) if review else None
+            plan(job, args.version, sources, doc, made, check)
         else:
             from render import render
             render(job, args.version, sources, data, made, args.preview, args.nvenc, args.burn)
 
 
-if __name__ == "__main__":
+def cli(kind=pj.FINE, review=None):
     try:
-        main()
+        main(kind, review)
     except (KeyError, ValueError, RuntimeError, OSError, TypeError) as e:
-        sys.exit("精剪停止，请检查输入或任务状态。\n" + str(e))
+        sys.exit(f"{kind}停止，请检查输入或任务状态。\n" + str(e))
+
+
+if __name__ == "__main__":
+    cli()
